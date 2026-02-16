@@ -1,33 +1,33 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "UIFadeoutCharacter.h"
-#include "Engine/LocalPlayer.h"
+#include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "GameFramework/CharacterMovementComponent.h"
-#include "GameFramework/SpringArmComponent.h"
-#include "GameFramework/Controller.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "InputActionValue.h"
+#include "UIFadeoutCharacter.h"
 #include "UIFadeout.h"
 
 AUIFadeoutCharacter::AUIFadeoutCharacter()
 {
-	// Set size for collision capsule
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
-		
-	// Don't rotate when the controller rotates. Let that just affect the camera.
+
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
 
-	// Configure character movement
 	GetCharacterMovement()->bOrientRotationToMovement = true;
 	GetCharacterMovement()->RotationRate = FRotator(0.0f, 500.0f, 0.0f);
 
-	// Note: For faster iteration times these variables, and many more, can be tweaked in the Character Blueprint
-	// instead of recompiling to adjust them
 	GetCharacterMovement()->JumpZVelocity = 500.f;
 	GetCharacterMovement()->AirControl = 0.35f;
 	GetCharacterMovement()->MaxWalkSpeed = 500.f;
@@ -35,19 +35,69 @@ AUIFadeoutCharacter::AUIFadeoutCharacter()
 	GetCharacterMovement()->BrakingDecelerationWalking = 2000.f;
 	GetCharacterMovement()->BrakingDecelerationFalling = 1500.0f;
 
-	// Create a camera boom (pulls in towards the player if there is a collision)
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->TargetArmLength = 400.0f;
 	CameraBoom->bUsePawnControlRotation = true;
 
-	// Create a follow camera
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character)
-	// are set in the derived blueprint asset named ThirdPersonCharacter (to avoid direct content references in C++)
+	SceneCaptureComponent = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("SceneCaptureComponent"));
+	SceneCaptureComponent->SetupAttachment(FollowCamera);
+
+	SceneCaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_LegacySceneCapture;
+	SceneCaptureComponent->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+	SceneCaptureComponent->bCaptureEveryFrame = true;
+	SceneCaptureComponent->bCaptureOnMovement = false;
+
+	SceneCaptureComponent->bUseRayTracingIfEnabled = true;
+
+	PrimaryActorTick.bCanEverTick = true;
+}
+
+void AUIFadeoutCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (SceneCaptureComponent && IngameRenderTarget)
+	{
+		SceneCaptureComponent->TextureTarget = IngameRenderTarget;
+
+		if (FollowCamera)
+		{
+			SceneCaptureComponent->FOVAngle = FollowCamera->FieldOfView;
+		}
+
+		// 루멘, GI, 리플렉션 사용해야 인게임과 비슷해짐
+		SceneCaptureComponent->PostProcessSettings.bOverride_DynamicGlobalIlluminationMethod = true;
+		SceneCaptureComponent->PostProcessSettings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::Lumen;
+		SceneCaptureComponent->PostProcessSettings.bOverride_ReflectionMethod = true;
+		SceneCaptureComponent->PostProcessSettings.ReflectionMethod = EReflectionMethod::Lumen;
+		SceneCaptureComponent->PostProcessBlendWeight = 1.0f;
+		
+		SceneCaptureComponent->bMainViewCamera = true;
+	}
+
+	if (FadeoutWidgetClass)
+	{
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			FadeoutWidgetInstance = CreateWidget<UUserWidget>(PC, FadeoutWidgetClass);
+			if (FadeoutWidgetInstance)
+			{
+				FadeoutWidgetInstance->AddToViewport();
+			}
+		}
+	}
+}
+
+void AUIFadeoutCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	SyncRenderTargetResolution();
 }
 
 void AUIFadeoutCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -72,21 +122,53 @@ void AUIFadeoutCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
 	}
 }
 
+void AUIFadeoutCharacter::SyncRenderTargetResolution() const
+{
+	if (!IngameRenderTarget) return;
+
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC) return;
+
+	UGameViewportClient* Viewport = PC->GetWorld()->GetGameViewport();
+	if (!Viewport) return;
+
+	FVector2D ViewportSize;
+	Viewport->GetViewportSize(ViewportSize);
+	if (ViewportSize.X <= 0 || ViewportSize.Y <= 0) return;
+
+	const int32 CurrentWidth  = IngameRenderTarget->SizeX;
+	const int32 CurrentHeight = IngameRenderTarget->SizeY;
+	const int32 TargetWidth   = static_cast<int32>(ViewportSize.X);
+	const int32 TargetHeight  = static_cast<int32>(ViewportSize.Y);
+
+	if (CurrentWidth != TargetWidth || CurrentHeight != TargetHeight)
+	{
+		IngameRenderTarget->ResizeTarget(TargetWidth, TargetHeight);
+		UE_LOG(LogTemp, Log, TEXT("Render Target resized to: %dx%d"), TargetWidth, TargetHeight);
+	}
+}
+
 void AUIFadeoutCharacter::Move(const FInputActionValue& Value)
 {
-	// input is a Vector2D
+	// 별도의 이벤트 로 제거 하지 않고, 임의로 이동할때 뷰포트의 위젯을 제거
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (UGameViewportClient* Viewport = PC->GetWorld()->GetGameViewport())
+		{
+			Viewport->RemoveAllViewportWidgets();
+			UE_LOG(LogTemp, Log, TEXT("Removed all viewport widgets"));
+		}
+	}
+	
 	FVector2D MovementVector = Value.Get<FVector2D>();
 
-	// route the input
 	DoMove(MovementVector.X, MovementVector.Y);
 }
 
 void AUIFadeoutCharacter::Look(const FInputActionValue& Value)
 {
-	// input is a Vector2D
 	FVector2D LookAxisVector = Value.Get<FVector2D>();
 
-	// route the input
 	DoLook(LookAxisVector.X, LookAxisVector.Y);
 }
 
@@ -94,17 +176,13 @@ void AUIFadeoutCharacter::DoMove(float Right, float Forward)
 {
 	if (GetController() != nullptr)
 	{
-		// find out which way is forward
 		const FRotator Rotation = GetController()->GetControlRotation();
 		const FRotator YawRotation(0, Rotation.Yaw, 0);
 
-		// get forward vector
 		const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
 
-		// get right vector 
 		const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
 
-		// add movement 
 		AddMovementInput(ForwardDirection, Forward);
 		AddMovementInput(RightDirection, Right);
 	}
@@ -114,7 +192,6 @@ void AUIFadeoutCharacter::DoLook(float Yaw, float Pitch)
 {
 	if (GetController() != nullptr)
 	{
-		// add yaw and pitch input to controller
 		AddControllerYawInput(Yaw);
 		AddControllerPitchInput(Pitch);
 	}
@@ -122,12 +199,10 @@ void AUIFadeoutCharacter::DoLook(float Yaw, float Pitch)
 
 void AUIFadeoutCharacter::DoJumpStart()
 {
-	// signal the character to jump
 	Jump();
 }
 
 void AUIFadeoutCharacter::DoJumpEnd()
 {
-	// signal the character to stop jumping
 	StopJumping();
 }

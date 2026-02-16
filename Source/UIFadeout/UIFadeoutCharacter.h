@@ -7,9 +7,13 @@
 #include "Logging/LogMacros.h"
 #include "UIFadeoutCharacter.generated.h"
 
-class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
+class USceneCaptureComponent2D;
+class USpringArmComponent;
+class UTextureRenderTarget2D;
+class UUserWidget;
+
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -31,6 +35,24 @@ class AUIFadeoutCharacter : public ACharacter
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	UCameraComponent* FollowCamera;
 
+	/** Scene Capture Component for UI Fadeout */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
+	USceneCaptureComponent2D* SceneCaptureComponent;
+
+protected:
+
+	/** Fadeout Widget Class */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="UI")
+	TSubclassOf<UUserWidget> FadeoutWidgetClass;
+
+	/** Fadeout Widget Instance */
+	UPROPERTY()
+	UUserWidget* FadeoutWidgetInstance;
+
+	/** Render Target for Ingame View */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="UI")
+	UTextureRenderTarget2D* IngameRenderTarget;
+
 protected:
 
 	/** Jump Input Action */
@@ -48,16 +70,26 @@ protected:
 	/** Mouse Look Input Action */
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* MouseLookAction;
-
+	
 public:
 
 	/** Constructor */
 	AUIFadeoutCharacter();
 
+	/** BeginPlay override to setup widget and render target */
+	virtual void BeginPlay() override;
+
+	/** Tick override to update render target resolution */
+	virtual void Tick(float DeltaSeconds) override;
+
 protected:
 
 	/** Initialize input action bindings */
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
+
+protected:
+	// 카메라의 Resolution 을 랜더타겟의 텍스쳐에 맞춤
+	void SyncRenderTargetResolution() const;
 
 protected:
 
